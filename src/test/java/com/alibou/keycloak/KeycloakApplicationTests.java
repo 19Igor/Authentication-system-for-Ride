@@ -1,5 +1,10 @@
 package com.alibou.keycloak;
 
+import com.alibou.keycloak.audit.AuditAction;
+import com.alibou.keycloak.audit.AuditLogEntity;
+import com.alibou.keycloak.audit.AuditLogRepository;
+import com.alibou.keycloak.audit.AuditService;
+import com.alibou.keycloak.audit.AuditServiceImpl;
 import com.alibou.keycloak.security.CurrentUserService;
 import com.alibou.keycloak.security.JwtRoleConverter;
 import com.alibou.keycloak.security.UnauthorizedException;
@@ -12,7 +17,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.List;
 import java.util.Map;
@@ -21,6 +29,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -37,6 +47,12 @@ class KeycloakApplicationTests {
 
 	@Autowired
 	private UserRepository userRepository;
+
+	@Autowired
+	private AuditService auditService;
+
+	@Autowired
+	private AuditLogRepository auditLogRepository;
 
 	@Test
 	void contextLoads() {
@@ -169,8 +185,84 @@ class KeycloakApplicationTests {
 				.andExpect(jsonPath("$.status").value(500));
 	}
 
+	@Test
+	void auditServiceWritesAuditLog() {
+		UserEntity testUser = createTestUser("audit-write");
+		UUID userId = testUser.getId();
+
+		auditService.log(AuditAction.PROFILE_REQUESTED, userId, null, "profile requested");
+
+		List<AuditLogEntity> logs = auditLogRepository.findAll();
+		AuditLogEntity auditLog = logs.stream()
+				.filter(log -> userId.equals(log.getUserId()))
+				.findFirst()
+				.orElseThrow();
+
+		try {
+			assertThat(auditLog.getAction()).isEqualTo(AuditAction.PROFILE_REQUESTED);
+			assertThat(auditLog.getProjectId()).isNull();
+			assertThat(auditLog.getDetails()).isEqualTo("profile requested");
+			assertThat(auditLog.getCreatedAt()).isNotNull();
+		} finally {
+			auditLogRepository.delete(auditLog);
+			userRepository.delete(testUser);
+		}
+	}
+
+	@Test
+	void auditServiceReadsRequestIpAndUserAgent() throws Exception {
+		UserEntity testUser = createTestUser("audit-request");
+		UUID userId = testUser.getId();
+		MvcResult result = mockMvc.perform(get("/api/public/ping")
+						.header("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+						.header("User-Agent", "Audit Test"))
+				.andExpect(status().isOk())
+				.andReturn();
+
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(result.getRequest()));
+		try {
+			auditService.log(AuditAction.PROJECT_OPENED, userId, null, "with request");
+		} finally {
+			RequestContextHolder.resetRequestAttributes();
+		}
+
+		AuditLogEntity auditLog = auditLogRepository.findAll().stream()
+				.filter(log -> userId.equals(log.getUserId()))
+				.findFirst()
+				.orElseThrow();
+
+		try {
+			assertThat(auditLog.getIpAddress()).isEqualTo("203.0.113.10");
+			assertThat(auditLog.getUserAgent()).isEqualTo("Audit Test");
+		} finally {
+			auditLogRepository.delete(auditLog);
+			userRepository.delete(testUser);
+		}
+	}
+
+	@Test
+	void auditServiceDoesNotThrowWhenRepositoryFails() {
+		AuditLogRepository repository = mock(AuditLogRepository.class);
+		when(repository.save(org.mockito.ArgumentMatchers.any(AuditLogEntity.class)))
+				.thenThrow(new RuntimeException("db is down"));
+
+		AuditService failingAuditService = new AuditServiceImpl(repository);
+
+		failingAuditService.log(AuditAction.ACCESS_DENIED, null, null, "ignored failure");
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
+	}
+
+	private UserEntity createTestUser(String prefix) {
+		String value = prefix + "-" + UUID.randomUUID();
+		UserEntity user = new UserEntity();
+		user.setKeycloakId(value);
+		user.setEmail(value + "@example.com");
+		user.setUsername(value);
+		user.setDisplayName(value);
+		return userRepository.save(user);
 	}
 
 	private static void setCurrentAuthentication(
