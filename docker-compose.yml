@@ -53,6 +53,25 @@ services:
       keycloak-postgres:
         condition: service_healthy
 
+  backend:
+    build:
+      context: .
+    container_name: reflex-backend
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/reflex_ide_db
+      SPRING_DATASOURCE_USERNAME: reflex
+      SPRING_DATASOURCE_PASSWORD: reflex
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8080/realms/reflex-ide
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/reflex-ide/protocol/openid-connect/certs
+      SERVER_PORT: 8081
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+
 volumes:
   reflex_postgres_data:
   reflex_keycloak_postgres_data:
