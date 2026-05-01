@@ -46,6 +46,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -109,6 +110,19 @@ class KeycloakApplicationTests {
 		mockMvc.perform(get("/api/v1/demo")
 						.with(authentication(authenticationWithRoles("ROLE_USER"))))
 				.andExpect(status().isOk());
+	}
+
+	@Test
+	void corsPreflightAllowsWebIdeAuthorizationHeader() throws Exception {
+		mockMvc.perform(options("/api/profile/me")
+						.header("Origin", "http://localhost:5173")
+						.header("Access-Control-Request-Method", "GET")
+						.header("Access-Control-Request-Headers", "authorization"))
+				.andExpect(status().isOk())
+				.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+						.string("Access-Control-Allow-Origin", "http://localhost:5173"))
+				.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+						.string("Access-Control-Allow-Headers", "authorization"));
 	}
 
 	@Test
@@ -457,6 +471,31 @@ class KeycloakApplicationTests {
 			projectRepository.delete(project);
 			userRepository.delete(owner);
 			cleanupCurrentUser(keycloakId);
+		}
+	}
+
+	@Test
+	void profileControllerReturnsProjectProfilePermissionsForWebIde() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.EDITOR, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(get("/api/projects/{projectId}/profile", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "editor@example.com", "editor", "Editor User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.projectId").value(context.project.getId().toString()))
+					.andExpect(jsonPath("$.projectRole").value("EDITOR"))
+					.andExpect(jsonPath("$.projectMode").value("ACTIVE"))
+					.andExpect(jsonPath("$.permissions.canViewProject").value(true))
+					.andExpect(jsonPath("$.permissions.canEditCode").value(true))
+					.andExpect(jsonPath("$.permissions.canRunCode").value(true))
+					.andExpect(jsonPath("$.permissions.canViewLogs").value(true))
+					.andExpect(jsonPath("$.permissions.canManageMembers").value(false))
+					.andExpect(jsonPath("$.permissions.canDeleteProject").value(false))
+					.andExpect(jsonPath("$.permissions.canEditProjectSettings").value(false));
+		} finally {
+			cleanupProjectContext(context);
 		}
 	}
 
