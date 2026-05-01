@@ -46,6 +46,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -566,6 +567,154 @@ class KeycloakApplicationTests {
 		}
 	}
 
+	@Test
+	void projectMemberControllerAllowsOwnerToManageMembers() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+		UserEntity invited = createTestUser("invited-member");
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/members", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"" + invited.getEmail() + "\",\"role\":\"EDITOR\"}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$[?(@.userId == '" + invited.getId() + "' && @.role == 'EDITOR')]").exists());
+
+			mockMvc.perform(get("/api/projects/{projectId}/members", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$[?(@.userId == '" + invited.getId() + "')]").exists());
+
+			mockMvc.perform(patch("/api/projects/{projectId}/members/{userId}", context.project.getId(), invited.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"role\":\"VIEWER\"}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.role").value("VIEWER"));
+
+			mockMvc.perform(delete("/api/projects/{projectId}/members/{userId}", context.project.getId(), invited.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isNoContent());
+
+			assertThat(projectMemberRepository.findByProjectIdAndUserId(context.project.getId(), invited.getId()))
+					.isEmpty();
+		} finally {
+			projectMemberRepository.findByProjectIdAndUserId(context.project.getId(), invited.getId())
+					.ifPresent(projectMemberRepository::delete);
+			userRepository.delete(invited);
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectMemberControllerRejectsDuplicateMember() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+		UserEntity member = createTestUser("duplicate-member");
+		ProjectMemberEntity existingMember = addProjectMember(context.project.getId(), member.getId(), ProjectRole.VIEWER);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/members", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"" + member.getEmail() + "\",\"role\":\"EDITOR\"}"))
+					.andExpect(status().isConflict());
+		} finally {
+			projectMemberRepository.delete(existingMember);
+			userRepository.delete(member);
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectMemberControllerRejectsMissingLocalUser() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/members", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"missing@example.com\",\"role\":\"EDITOR\"}"))
+					.andExpect(status().isNotFound())
+					.andExpect(jsonPath("$.message").value("User must login first"));
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectMemberControllerRejectsMemberManagementWithoutPermission() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(get("/api/projects/{projectId}/members", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "viewer@example.com", "viewer", "Viewer User", "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectMemberControllerProtectsLastOwner() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(patch("/api/projects/{projectId}/members/{userId}", context.project.getId(), context.user.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"role\":\"VIEWER\"}"))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.message").value("Project must have at least one OWNER"));
+
+			mockMvc.perform(delete("/api/projects/{projectId}/members/{userId}", context.project.getId(), context.user.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.message").value("Project must have at least one OWNER"));
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectMemberControllerAllowsUserToRemoveSelfWhenNotLastOwner() throws Exception {
+		TestProjectContext ownerContext = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+		UserEntity editor = createTestUser("self-remove");
+		ProjectMemberEntity editorMembership = addProjectMember(ownerContext.project.getId(), editor.getId(), ProjectRole.EDITOR);
+
+		try {
+			mockMvc.perform(delete("/api/projects/{projectId}/members/{userId}", ownerContext.project.getId(), editor.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(editor.getKeycloakId(), editor.getEmail(), editor.getUsername(), editor.getDisplayName(), "ROLE_USER")
+							))))
+					.andExpect(status().isNoContent());
+
+			assertThat(projectMemberRepository.findByProjectIdAndUserId(ownerContext.project.getId(), editor.getId()))
+					.isEmpty();
+		} finally {
+			projectMemberRepository.findById(editorMembership.getId()).ifPresent(projectMemberRepository::delete);
+			cleanupCurrentUser(editor.getKeycloakId());
+			cleanupProjectContext(ownerContext);
+		}
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
 	}
@@ -604,6 +753,14 @@ class KeycloakApplicationTests {
 		project.setOwnerId(ownerId);
 		project.setMode(mode);
 		return projectRepository.save(project);
+	}
+
+	private ProjectMemberEntity addProjectMember(UUID projectId, UUID userId, ProjectRole role) {
+		ProjectMemberEntity member = new ProjectMemberEntity();
+		member.setProjectId(projectId);
+		member.setUserId(userId);
+		member.setRole(role);
+		return projectMemberRepository.save(member);
 	}
 
 	private void cleanupProjectsForKeycloakId(String keycloakId) {
