@@ -39,7 +39,7 @@ public class ProjectEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
-    protected ProjectEntity() {
+    public ProjectEntity() {
     }
 
     @PrePersist

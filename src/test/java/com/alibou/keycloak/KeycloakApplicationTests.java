@@ -5,6 +5,18 @@ import com.alibou.keycloak.audit.AuditLogEntity;
 import com.alibou.keycloak.audit.AuditLogRepository;
 import com.alibou.keycloak.audit.AuditService;
 import com.alibou.keycloak.audit.AuditServiceImpl;
+import com.alibou.keycloak.common.ForbiddenException;
+import com.alibou.keycloak.common.NotFoundException;
+import com.alibou.keycloak.member.ProjectMemberEntity;
+import com.alibou.keycloak.member.ProjectMemberRepository;
+import com.alibou.keycloak.member.ProjectRole;
+import com.alibou.keycloak.profile.DynamicProfileService;
+import com.alibou.keycloak.profile.Permission;
+import com.alibou.keycloak.profile.ProjectDynamicProfileResponse;
+import com.alibou.keycloak.profile.UserProfileResponse;
+import com.alibou.keycloak.project.ProjectEntity;
+import com.alibou.keycloak.project.ProjectMode;
+import com.alibou.keycloak.project.ProjectRepository;
 import com.alibou.keycloak.security.CurrentUserService;
 import com.alibou.keycloak.security.JwtRoleConverter;
 import com.alibou.keycloak.security.UnauthorizedException;
@@ -53,6 +65,15 @@ class KeycloakApplicationTests {
 
 	@Autowired
 	private AuditLogRepository auditLogRepository;
+
+	@Autowired
+	private DynamicProfileService dynamicProfileService;
+
+	@Autowired
+	private ProjectRepository projectRepository;
+
+	@Autowired
+	private ProjectMemberRepository projectMemberRepository;
 
 	@Test
 	void contextLoads() {
@@ -251,6 +272,133 @@ class KeycloakApplicationTests {
 		failingAuditService.log(AuditAction.ACCESS_DENIED, null, null, "ignored failure");
 	}
 
+	@Test
+	void dynamicProfileServiceReturnsCurrentUserProfile() {
+		String keycloakId = "profile-" + UUID.randomUUID();
+		setCurrentAuthentication(keycloakId, "profile@example.com", "profile", "Profile User", "ROLE_USER", "ROLE_ADMIN");
+
+		try {
+			UserProfileResponse profile = dynamicProfileService.getCurrentUserProfile();
+
+			assertThat(profile.user().keycloakId()).isEqualTo(keycloakId);
+			assertThat(profile.globalRoles()).containsExactlyInAnyOrder("ROLE_USER", "ROLE_ADMIN");
+			assertThat(profile.permissions().canCreateProject()).isTrue();
+			assertThat(profile.permissions().canViewAdminPanel()).isTrue();
+			assertThat(auditLogRepository.findAll()).anyMatch(log ->
+					AuditAction.PROFILE_REQUESTED.equals(log.getAction())
+							&& profile.user().id().equals(log.getUserId())
+			);
+		} finally {
+			cleanupCurrentUser(keycloakId);
+			SecurityContextHolder.clearContext();
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceBuildsActiveOwnerPermissions() {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+
+		try {
+			ProjectDynamicProfileResponse profile = dynamicProfileService.getProjectProfile(context.project.getId());
+
+			assertThat(profile.projectRole()).isEqualTo(ProjectRole.OWNER);
+			assertThat(profile.projectMode()).isEqualTo(ProjectMode.ACTIVE);
+			assertThat(profile.permissions().canViewProject()).isTrue();
+			assertThat(profile.permissions().canEditCode()).isTrue();
+			assertThat(profile.permissions().canRunCode()).isTrue();
+			assertThat(profile.permissions().canViewLogs()).isTrue();
+			assertThat(profile.permissions().canManageMembers()).isTrue();
+			assertThat(profile.permissions().canDeleteProject()).isTrue();
+			assertThat(profile.permissions().canEditProjectSettings()).isTrue();
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceBuildsReadOnlyEditorPermissions() {
+		TestProjectContext context = createProjectContext(ProjectRole.EDITOR, ProjectMode.READ_ONLY);
+
+		try {
+			ProjectDynamicProfileResponse profile = dynamicProfileService.getProjectProfile(context.project.getId());
+
+			assertThat(profile.permissions().canViewProject()).isTrue();
+			assertThat(profile.permissions().canEditCode()).isFalse();
+			assertThat(profile.permissions().canRunCode()).isFalse();
+			assertThat(profile.permissions().canViewLogs()).isTrue();
+			assertThat(profile.permissions().canManageMembers()).isFalse();
+			assertThat(profile.permissions().canDeleteProject()).isFalse();
+			assertThat(profile.permissions().canEditProjectSettings()).isFalse();
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceBuildsArchivedOwnerPermissions() {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ARCHIVED);
+
+		try {
+			ProjectDynamicProfileResponse profile = dynamicProfileService.getProjectProfile(context.project.getId());
+
+			assertThat(profile.permissions().canViewProject()).isTrue();
+			assertThat(profile.permissions().canEditCode()).isFalse();
+			assertThat(profile.permissions().canRunCode()).isFalse();
+			assertThat(profile.permissions().canViewLogs()).isFalse();
+			assertThat(profile.permissions().canManageMembers()).isFalse();
+			assertThat(profile.permissions().canDeleteProject()).isFalse();
+			assertThat(profile.permissions().canEditProjectSettings()).isFalse();
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceRejectsMissingProjectAndMembership() {
+		TestProjectContext context = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+		UUID projectId = context.project.getId();
+		projectMemberRepository.delete(context.member);
+
+		try {
+			assertThatThrownBy(() -> dynamicProfileService.getProjectProfile(UUID.randomUUID()))
+					.isInstanceOf(NotFoundException.class);
+			assertThatThrownBy(() -> dynamicProfileService.getProjectProfile(projectId))
+					.isInstanceOf(ForbiddenException.class);
+		} finally {
+			projectRepository.delete(context.project);
+			cleanupCurrentUser(context.keycloakId);
+			SecurityContextHolder.clearContext();
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceCheckPermissionAuditsDeniedAccess() {
+		TestProjectContext context = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+
+		try {
+			assertThatThrownBy(() -> dynamicProfileService.checkPermission(context.project.getId(), Permission.RUN_CODE))
+					.isInstanceOf(ForbiddenException.class);
+			assertThat(auditLogRepository.findAll()).anyMatch(log ->
+					AuditAction.ACCESS_DENIED.equals(log.getAction())
+							&& context.user.getId().equals(log.getUserId())
+							&& context.project.getId().equals(log.getProjectId())
+			);
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void dynamicProfileServiceCheckPermissionAllowsGrantedAccess() {
+		TestProjectContext context = createProjectContext(ProjectRole.EDITOR, ProjectMode.ACTIVE);
+
+		try {
+			dynamicProfileService.checkPermission(context.project.getId(), Permission.RUN_CODE);
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
 	}
@@ -263,6 +411,47 @@ class KeycloakApplicationTests {
 		user.setUsername(value);
 		user.setDisplayName(value);
 		return userRepository.save(user);
+	}
+
+	private TestProjectContext createProjectContext(ProjectRole role, ProjectMode mode) {
+		String keycloakId = "project-profile-" + UUID.randomUUID();
+		setCurrentAuthentication(keycloakId, "project@example.com", "project", "Project User", "ROLE_ADMIN");
+		UserEntity user = currentUserService.getOrCreateCurrentUser();
+
+		ProjectEntity project = new ProjectEntity();
+		project.setName("Project " + UUID.randomUUID());
+		project.setDescription("Test project");
+		project.setOwnerId(user.getId());
+		project.setMode(mode);
+		project = projectRepository.save(project);
+
+		ProjectMemberEntity member = new ProjectMemberEntity();
+		member.setProjectId(project.getId());
+		member.setUserId(user.getId());
+		member.setRole(role);
+		member = projectMemberRepository.save(member);
+
+		return new TestProjectContext(keycloakId, user, project, member);
+	}
+
+	private void cleanupProjectContext(TestProjectContext context) {
+		auditLogRepository.findAll().stream()
+				.filter(log -> context.user.getId().equals(log.getUserId())
+						|| context.project.getId().equals(log.getProjectId()))
+				.forEach(auditLogRepository::delete);
+		projectMemberRepository.findAllByProjectId(context.project.getId()).forEach(projectMemberRepository::delete);
+		projectRepository.delete(context.project);
+		cleanupCurrentUser(context.keycloakId);
+		SecurityContextHolder.clearContext();
+	}
+
+	private void cleanupCurrentUser(String keycloakId) {
+		userRepository.findByKeycloakId(keycloakId).ifPresent(user -> {
+			auditLogRepository.findAll().stream()
+					.filter(log -> user.getId().equals(log.getUserId()))
+					.forEach(auditLogRepository::delete);
+			userRepository.delete(user);
+		});
 	}
 
 	private static void setCurrentAuthentication(
@@ -294,5 +483,13 @@ class KeycloakApplicationTests {
 
 	private static Map<String, Object> roles(String... roles) {
 		return Map.of("roles", List.of(roles));
+	}
+
+	private record TestProjectContext(
+			String keycloakId,
+			UserEntity user,
+			ProjectEntity project,
+			ProjectMemberEntity member
+	) {
 	}
 }
