@@ -831,6 +831,193 @@ class KeycloakApplicationTests {
 		assertRunForbidden(ProjectRole.VIEWER, ProjectMode.ARCHIVED);
 	}
 
+	@Test
+	void mainIdentityAndDynamicProfileScenariosWorkCorrectly() throws Exception {
+		String student1KeycloakId = "student1-" + UUID.randomUUID();
+		String student2KeycloakId = "student2-" + UUID.randomUUID();
+		String student3KeycloakId = "student3-" + UUID.randomUUID();
+		String outsiderKeycloakId = "outsider-" + UUID.randomUUID();
+		UUID projectId = null;
+
+		try {
+			mockMvc.perform(get("/api/profile/me")
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.globalRoles[?(@ == 'ROLE_USER')]").exists())
+					.andExpect(jsonPath("$.permissions.canCreateProject").value(true));
+
+			UserEntity student1 = userRepository.findByKeycloakId(student1KeycloakId).orElseThrow();
+
+			MvcResult createProjectResult = mockMvc.perform(post("/api/projects")
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"name\":\"Stage 15 project\",\"description\":\"Main scenario project\"}"))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.mode").value("ACTIVE"))
+					.andReturn();
+
+			projectId = UUID.fromString(com.jayway.jsonpath.JsonPath.read(
+					createProjectResult.getResponse().getContentAsString(),
+					"$.id"
+			));
+
+			assertThat(projectMemberRepository.findByProjectIdAndUserId(projectId, student1.getId()))
+					.isPresent()
+					.get()
+					.extracting(ProjectMemberEntity::getRole)
+					.isEqualTo(ProjectRole.OWNER);
+
+			mockMvc.perform(get("/api/projects/{projectId}/profile", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.projectRole").value("OWNER"))
+					.andExpect(jsonPath("$.permissions.canViewProject").value(true))
+					.andExpect(jsonPath("$.permissions.canEditCode").value(true))
+					.andExpect(jsonPath("$.permissions.canRunCode").value(true))
+					.andExpect(jsonPath("$.permissions.canViewLogs").value(true))
+					.andExpect(jsonPath("$.permissions.canManageMembers").value(true))
+					.andExpect(jsonPath("$.permissions.canDeleteProject").value(true))
+					.andExpect(jsonPath("$.permissions.canEditProjectSettings").value(true));
+
+			mockMvc.perform(get("/api/profile/me")
+							.with(authentication(authenticationWithJwt(
+									jwt(student2KeycloakId, "student2@example.com", "student2", "Student Two", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.user.email").value("student2@example.com"));
+
+			UserEntity student2 = userRepository.findByKeycloakId(student2KeycloakId).orElseThrow();
+
+			mockMvc.perform(post("/api/projects/{projectId}/members", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"student2@example.com\",\"role\":\"EDITOR\"}"))
+					.andExpect(status().isOk());
+
+			mockMvc.perform(get("/api/projects/{projectId}/profile", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student2KeycloakId, "student2@example.com", "student2", "Student Two", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.projectRole").value("EDITOR"))
+					.andExpect(jsonPath("$.permissions.canViewProject").value(true))
+					.andExpect(jsonPath("$.permissions.canEditCode").value(true))
+					.andExpect(jsonPath("$.permissions.canRunCode").value(true))
+					.andExpect(jsonPath("$.permissions.canViewLogs").value(true))
+					.andExpect(jsonPath("$.permissions.canManageMembers").value(false))
+					.andExpect(jsonPath("$.permissions.canDeleteProject").value(false))
+					.andExpect(jsonPath("$.permissions.canEditProjectSettings").value(false));
+
+			mockMvc.perform(post("/api/projects/{projectId}/members", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student2KeycloakId, "student2@example.com", "student2", "Student Two", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"student3@example.com\",\"role\":\"VIEWER\"}"))
+					.andExpect(status().isForbidden());
+
+			mockMvc.perform(get("/api/profile/me")
+							.with(authentication(authenticationWithJwt(
+									jwt(student3KeycloakId, "student3@example.com", "student3", "Student Three", "ROLE_USER")
+							))))
+					.andExpect(status().isOk());
+
+			UserEntity student3 = userRepository.findByKeycloakId(student3KeycloakId).orElseThrow();
+
+			mockMvc.perform(post("/api/projects/{projectId}/members", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"email\":\"student3@example.com\",\"role\":\"VIEWER\"}"))
+					.andExpect(status().isOk());
+
+			mockMvc.perform(get("/api/projects/{projectId}/profile", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student3KeycloakId, "student3@example.com", "student3", "Student Three", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.projectRole").value("VIEWER"))
+					.andExpect(jsonPath("$.permissions.canViewProject").value(true))
+					.andExpect(jsonPath("$.permissions.canEditCode").value(false))
+					.andExpect(jsonPath("$.permissions.canRunCode").value(false))
+					.andExpect(jsonPath("$.permissions.canViewLogs").value(false))
+					.andExpect(jsonPath("$.permissions.canManageMembers").value(false))
+					.andExpect(jsonPath("$.permissions.canDeleteProject").value(false))
+					.andExpect(jsonPath("$.permissions.canEditProjectSettings").value(false));
+
+			mockMvc.perform(post("/api/projects/{projectId}/run", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student3KeycloakId, "student3@example.com", "student3", "Student Three", "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+
+			UUID scenarioProjectId = projectId;
+			assertThat(auditLogRepository.findAll()).anyMatch(log ->
+					AuditAction.ACCESS_DENIED == log.getAction()
+							&& student3.getId().equals(log.getUserId())
+							&& scenarioProjectId.equals(log.getProjectId())
+			);
+
+			ProjectEntity readOnlyProject = projectRepository.findById(projectId).orElseThrow();
+			readOnlyProject.setMode(ProjectMode.READ_ONLY);
+			projectRepository.save(readOnlyProject);
+
+			mockMvc.perform(get("/api/projects/{projectId}/profile", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(student2KeycloakId, "student2@example.com", "student2", "Student Two", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.projectMode").value("READ_ONLY"))
+					.andExpect(jsonPath("$.permissions.canEditCode").value(false))
+					.andExpect(jsonPath("$.permissions.canRunCode").value(false));
+
+			mockMvc.perform(delete("/api/projects/{projectId}/members/{userId}", projectId, student1.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(student1KeycloakId, "student1@example.com", "student1", "Student One", "ROLE_USER")
+							))))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.message").value("Project must have at least one OWNER"));
+
+			mockMvc.perform(get("/api/profile/me")
+							.with(authentication(authenticationWithJwt(
+									jwt(outsiderKeycloakId, "outsider@example.com", "outsider", "Outsider User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk());
+
+			mockMvc.perform(get("/api/projects/{projectId}", projectId)
+							.with(authentication(authenticationWithJwt(
+									jwt(outsiderKeycloakId, "outsider@example.com", "outsider", "Outsider User", "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+
+			mockMvc.perform(get("/api/projects"))
+					.andExpect(status().isUnauthorized());
+		} finally {
+			if (projectId != null) {
+				UUID finalProjectId = projectId;
+				auditLogRepository.findAll().stream()
+						.filter(log -> finalProjectId.equals(log.getProjectId()))
+						.forEach(auditLogRepository::delete);
+				projectMemberRepository.findAllByProjectId(projectId).forEach(projectMemberRepository::delete);
+				projectRepository.findById(projectId).ifPresent(projectRepository::delete);
+			}
+			cleanupCurrentUser(student1KeycloakId);
+			cleanupCurrentUser(student2KeycloakId);
+			cleanupCurrentUser(student3KeycloakId);
+			cleanupCurrentUser(outsiderKeycloakId);
+			SecurityContextHolder.clearContext();
+		}
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
 	}

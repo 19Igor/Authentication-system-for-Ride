@@ -7,7 +7,6 @@ import com.alibou.keycloak.profile.Permission;
 import com.alibou.keycloak.security.CurrentUserService;
 import com.alibou.keycloak.user.UserEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
 
@@ -28,7 +27,6 @@ public class RunCodeServiceImpl implements RunCodeService {
     }
 
     @Override
-    @Transactional
     public RunCodeResponse run(UUID projectId) {
         dynamicProfileService.checkPermission(projectId, Permission.RUN_CODE);
         UserEntity user = currentUserService.getOrCreateCurrentUser();

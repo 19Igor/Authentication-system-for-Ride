@@ -87,6 +87,42 @@
       ]
     },
     {
+      "username": "student3",
+      "email": "student3@example.com",
+      "firstName": "Student",
+      "lastName": "Three",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "student3",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_USER"
+      ]
+    },
+    {
+      "username": "outsider1",
+      "email": "outsider1@example.com",
+      "firstName": "Outsider",
+      "lastName": "One",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "outsider1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_USER"
+      ]
+    },
+    {
       "username": "admin1",
       "email": "admin1@example.com",
       "firstName": "Admin",
