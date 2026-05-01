@@ -44,7 +44,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -456,6 +459,113 @@ class KeycloakApplicationTests {
 		}
 	}
 
+	@Test
+	void projectControllerCreatesProjectAndOwnerMembership() throws Exception {
+		String keycloakId = "project-create-" + UUID.randomUUID();
+
+		try {
+			MvcResult result = mockMvc.perform(post("/api/projects")
+							.with(authentication(authenticationWithJwt(
+									jwt(keycloakId, "creator@example.com", "creator", "Creator User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"name\":\"Reflex demo\",\"description\":\"Demo project\"}"))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.name").value("Reflex demo"))
+					.andExpect(jsonPath("$.description").value("Demo project"))
+					.andExpect(jsonPath("$.mode").value("ACTIVE"))
+					.andReturn();
+
+			UUID projectId = UUID.fromString(com.jayway.jsonpath.JsonPath.read(
+					result.getResponse().getContentAsString(),
+					"$.id"
+			));
+			UserEntity user = userRepository.findByKeycloakId(keycloakId).orElseThrow();
+
+			assertThat(projectMemberRepository.findByProjectIdAndUserId(projectId, user.getId()))
+					.isPresent()
+					.get()
+					.extracting(ProjectMemberEntity::getRole)
+					.isEqualTo(ProjectRole.OWNER);
+		} finally {
+			cleanupProjectsForKeycloakId(keycloakId);
+		}
+	}
+
+	@Test
+	void projectControllerReturnsOnlyMyProjects() throws Exception {
+		TestProjectContext ownProject = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+		UserEntity otherOwner = createTestUser("other-owner");
+		ProjectEntity otherProject = createProject(otherOwner.getId(), ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(get("/api/projects")
+							.with(authentication(authenticationWithJwt(
+									jwt(ownProject.keycloakId, "project@example.com", "project", "Project User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$[?(@.id == '" + ownProject.project.getId() + "')]").exists())
+					.andExpect(jsonPath("$[?(@.id == '" + otherProject.getId() + "')]").doesNotExist());
+		} finally {
+			projectRepository.delete(otherProject);
+			userRepository.delete(otherOwner);
+			cleanupProjectContext(ownProject);
+		}
+	}
+
+	@Test
+	void projectControllerGetsUpdatesAndArchivesProject() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+		String tokenEmail = "project-owner@example.com";
+
+		try {
+			mockMvc.perform(get("/api/projects/{projectId}", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, tokenEmail, "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.id").value(context.project.getId().toString()));
+
+			mockMvc.perform(put("/api/projects/{projectId}", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, tokenEmail, "owner", "Owner User", "ROLE_USER")
+							)))
+							.contentType("application/json")
+							.content("{\"name\":\"New name\",\"description\":\"New description\"}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.name").value("New name"))
+					.andExpect(jsonPath("$.description").value("New description"));
+
+			mockMvc.perform(delete("/api/projects/{projectId}", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, tokenEmail, "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isNoContent());
+
+			ProjectEntity archived = projectRepository.findById(context.project.getId()).orElseThrow();
+			assertThat(archived.getMode()).isEqualTo(ProjectMode.ARCHIVED);
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void projectControllerRejectsUpdateWithoutPermission() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(put("/api/projects/{projectId}", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "viewer@example.com", "viewer", "Viewer User", "ROLE_ADMIN")
+							)))
+							.contentType("application/json")
+							.content("{\"name\":\"Blocked\",\"description\":\"Blocked\"}"))
+					.andExpect(status().isForbidden());
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
 	}
@@ -476,11 +586,7 @@ class KeycloakApplicationTests {
 		UserEntity user = currentUserService.getOrCreateCurrentUser();
 
 		ProjectEntity project = new ProjectEntity();
-		project.setName("Project " + UUID.randomUUID());
-		project.setDescription("Test project");
-		project.setOwnerId(user.getId());
-		project.setMode(mode);
-		project = projectRepository.save(project);
+		project = createProject(user.getId(), mode);
 
 		ProjectMemberEntity member = new ProjectMemberEntity();
 		member.setProjectId(project.getId());
@@ -489,6 +595,28 @@ class KeycloakApplicationTests {
 		member = projectMemberRepository.save(member);
 
 		return new TestProjectContext(keycloakId, user, project, member);
+	}
+
+	private ProjectEntity createProject(UUID ownerId, ProjectMode mode) {
+		ProjectEntity project = new ProjectEntity();
+		project.setName("Project " + UUID.randomUUID());
+		project.setDescription("Test project");
+		project.setOwnerId(ownerId);
+		project.setMode(mode);
+		return projectRepository.save(project);
+	}
+
+	private void cleanupProjectsForKeycloakId(String keycloakId) {
+		userRepository.findByKeycloakId(keycloakId).ifPresent(user -> {
+			projectMemberRepository.findAllByUserId(user.getId()).forEach(member -> {
+				auditLogRepository.findAll().stream()
+						.filter(log -> member.getProjectId().equals(log.getProjectId()))
+						.forEach(auditLogRepository::delete);
+				projectMemberRepository.findAllByProjectId(member.getProjectId()).forEach(projectMemberRepository::delete);
+				projectRepository.findById(member.getProjectId()).ifPresent(projectRepository::delete);
+			});
+			cleanupCurrentUser(keycloakId);
+		});
 	}
 
 	private void cleanupProjectContext(TestProjectContext context) {
