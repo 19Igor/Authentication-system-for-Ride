@@ -1,2 +1,0 @@
--- Baseline migration for the Reflex IDE backend.
--- Domain tables will be introduced by dedicated migrations in later stages.
