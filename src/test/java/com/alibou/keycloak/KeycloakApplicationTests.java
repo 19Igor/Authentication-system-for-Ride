@@ -23,9 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(classes = {KeycloakApplication.class, TestExceptionController.class})
 @AutoConfigureMockMvc
 class KeycloakApplicationTests {
 	@Autowired
@@ -136,6 +137,36 @@ class KeycloakApplicationTests {
 
 		assertThatThrownBy(() -> currentUserService.getOrCreateCurrentUser())
 				.isInstanceOf(UnauthorizedException.class);
+	}
+
+	@Test
+	void globalExceptionHandlerReturnsApiError() throws Exception {
+		mockMvc.perform(get("/api/public/test-errors/forbidden"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.timestamp").exists())
+				.andExpect(jsonPath("$.status").value(403))
+				.andExpect(jsonPath("$.error").value("FORBIDDEN"))
+				.andExpect(jsonPath("$.message").value("Forbidden"))
+				.andExpect(jsonPath("$.path").value("/api/public/test-errors/forbidden"));
+	}
+
+	@Test
+	void globalExceptionHandlerMapsExpectedStatuses() throws Exception {
+		mockMvc.perform(get("/api/public/test-errors/bad-request"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.status").value(400));
+
+		mockMvc.perform(get("/api/public/test-errors/not-found"))
+				.andExpect(status().isNotFound())
+				.andExpect(jsonPath("$.status").value(404));
+
+		mockMvc.perform(get("/api/public/test-errors/conflict"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.status").value(409));
+
+		mockMvc.perform(get("/api/public/test-errors/unexpected"))
+				.andExpect(status().isInternalServerError())
+				.andExpect(jsonPath("$.status").value(500));
 	}
 
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
