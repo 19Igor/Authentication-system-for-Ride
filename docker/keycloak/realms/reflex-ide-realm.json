@@ -10,59 +10,98 @@
   "sslRequired": "external",
   "clients": [
     {
-      "clientId": "reflex-ide-web",
-      "name": "Reflex IDE Web",
+      "clientId": "reflex-web-client",
+      "name": "Reflex Web Client",
+      "description": "Public SPA client for Reflex web IDE",
       "enabled": true,
       "publicClient": true,
+      "bearerOnly": false,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
       "implicitFlowEnabled": false,
       "serviceAccountsEnabled": false,
+      "frontchannelLogout": true,
       "redirectUris": [
         "http://localhost:3000/*",
-        "http://localhost:5173/*",
-        "http://localhost:8081/*"
+        "http://localhost:5173/*"
       ],
       "webOrigins": [
         "http://localhost:3000",
         "http://localhost:5173",
-        "http://localhost:8081"
+        "+"
       ],
       "protocol": "openid-connect",
       "attributes": {
-        "pkce.code.challenge.method": "S256"
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*##http://localhost:5173/*"
       }
     }
   ],
   "roles": {
     "realm": [
       {
-        "name": "USER",
-        "description": "Default Reflex IDE user"
+        "name": "ROLE_USER",
+        "description": "Regular Reflex IDE user"
       },
       {
-        "name": "ADMIN",
+        "name": "ROLE_ADMIN",
         "description": "Reflex IDE administrator"
       }
     ]
   },
   "users": [
     {
-      "username": "demo",
-      "email": "demo@reflex.local",
-      "firstName": "Demo",
-      "lastName": "User",
+      "username": "student1",
+      "email": "student1@example.com",
+      "firstName": "Student",
+      "lastName": "One",
       "enabled": true,
       "emailVerified": true,
       "credentials": [
         {
           "type": "password",
-          "value": "demo",
+          "value": "student1",
           "temporary": false
         }
       ],
       "realmRoles": [
-        "USER"
+        "ROLE_USER"
+      ]
+    },
+    {
+      "username": "student2",
+      "email": "student2@example.com",
+      "firstName": "Student",
+      "lastName": "Two",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "student2",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_USER"
+      ]
+    },
+    {
+      "username": "admin1",
+      "email": "admin1@example.com",
+      "firstName": "Admin",
+      "lastName": "One",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_ADMIN"
       ]
     }
   ]
