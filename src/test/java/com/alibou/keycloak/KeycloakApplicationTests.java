@@ -715,6 +715,83 @@ class KeycloakApplicationTests {
 		}
 	}
 
+	@Test
+	void runCodeControllerAllowsOwnerToRunActiveProject() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.OWNER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/run", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "owner@example.com", "owner", "Owner User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.status").value("SUCCESS"))
+					.andExpect(jsonPath("$.output").value("Run is allowed"));
+
+			assertThat(auditLogRepository.findAll()).anyMatch(log ->
+					AuditAction.PROJECT_CODE_RUN == log.getAction()
+							&& context.user.getId().equals(log.getUserId())
+							&& context.project.getId().equals(log.getProjectId())
+			);
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void runCodeControllerAllowsEditorToRunActiveProject() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.EDITOR, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/run", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "editor@example.com", "editor", "Editor User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.status").value("SUCCESS"))
+					.andExpect(jsonPath("$.output").value("Run is allowed"));
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void runCodeControllerRejectsViewer() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.VIEWER, ProjectMode.ACTIVE);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/run", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "viewer@example.com", "viewer", "Viewer User", "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void runCodeControllerRejectsEditorInReadOnlyProject() throws Exception {
+		TestProjectContext context = createProjectContext(ProjectRole.EDITOR, ProjectMode.READ_ONLY);
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/run", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, "editor@example.com", "editor", "Editor User", "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+		} finally {
+			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void runCodeControllerRejectsArchivedProjectForAllRoles() throws Exception {
+		assertRunForbidden(ProjectRole.OWNER, ProjectMode.ARCHIVED);
+		assertRunForbidden(ProjectRole.EDITOR, ProjectMode.ARCHIVED);
+		assertRunForbidden(ProjectRole.VIEWER, ProjectMode.ARCHIVED);
+	}
+
 	private static org.springframework.security.core.Authentication authenticationWithRoles(String... roles) {
 		return authenticationWithJwt(jwt("test-user", "test@example.com", "test", "Test User", roles));
 	}
@@ -761,6 +838,21 @@ class KeycloakApplicationTests {
 		member.setUserId(userId);
 		member.setRole(role);
 		return projectMemberRepository.save(member);
+	}
+
+	private void assertRunForbidden(ProjectRole role, ProjectMode mode) throws Exception {
+		TestProjectContext context = createProjectContext(role, mode);
+		String roleName = role.name().toLowerCase();
+
+		try {
+			mockMvc.perform(post("/api/projects/{projectId}/run", context.project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(context.keycloakId, roleName + "@example.com", roleName, roleName, "ROLE_USER")
+							))))
+					.andExpect(status().isForbidden());
+		} finally {
+			cleanupProjectContext(context);
+		}
 	}
 
 	private void cleanupProjectsForKeycloakId(String keycloakId) {
