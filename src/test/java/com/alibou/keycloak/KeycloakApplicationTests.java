@@ -92,6 +92,15 @@ class KeycloakApplicationTests {
 	}
 
 	@Test
+	void profileEndpointsRequireToken() throws Exception {
+		mockMvc.perform(get("/api/profile/me"))
+				.andExpect(status().isUnauthorized());
+
+		mockMvc.perform(get("/api/projects/{projectId}/profile", UUID.randomUUID()))
+				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
 	void protectedEndpointAcceptsValidJwt() throws Exception {
 		mockMvc.perform(get("/api/v1/demo")
 						.with(authentication(authenticationWithRoles("ROLE_USER"))))
@@ -396,6 +405,54 @@ class KeycloakApplicationTests {
 			dynamicProfileService.checkPermission(context.project.getId(), Permission.RUN_CODE);
 		} finally {
 			cleanupProjectContext(context);
+		}
+	}
+
+	@Test
+	void profileControllerReturnsCurrentProfileAndCreatesUser() throws Exception {
+		String keycloakId = "profile-controller-" + UUID.randomUUID();
+
+		try {
+			mockMvc.perform(get("/api/profile/me")
+							.with(authentication(authenticationWithJwt(
+									jwt(keycloakId, "controller@example.com", "controller", "Controller User", "ROLE_USER")
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.user.keycloakId").value(keycloakId))
+					.andExpect(jsonPath("$.user.email").value("controller@example.com"))
+					.andExpect(jsonPath("$.user.username").value("controller"))
+					.andExpect(jsonPath("$.permissions.canCreateProject").value(true))
+					.andExpect(jsonPath("$.permissions.canViewAdminPanel").value(false));
+
+			assertThat(userRepository.findByKeycloakId(keycloakId)).isPresent();
+		} finally {
+			cleanupCurrentUser(keycloakId);
+		}
+	}
+
+	@Test
+	void profileControllerReturnsProjectProfileForbiddenForNonMember() throws Exception {
+		String keycloakId = "profile-project-" + UUID.randomUUID();
+		UserEntity owner = createTestUser("profile-owner");
+
+		ProjectEntity project = new ProjectEntity();
+		project.setName("Profile Project");
+		project.setDescription("Profile Project");
+		project.setOwnerId(owner.getId());
+		project.setMode(ProjectMode.ACTIVE);
+		project = projectRepository.save(project);
+
+		try {
+			mockMvc.perform(get("/api/projects/{projectId}/profile", project.getId())
+							.with(authentication(authenticationWithJwt(
+									jwt(keycloakId, "profile-project@example.com", "profile-project", "Profile Project User", "ROLE_ADMIN")
+							))))
+					.andExpect(status().isForbidden())
+					.andExpect(jsonPath("$.status").value(403));
+		} finally {
+			projectRepository.delete(project);
+			userRepository.delete(owner);
+			cleanupCurrentUser(keycloakId);
 		}
 	}
 
