@@ -38,7 +38,7 @@ public class UserEntity {
     @Column(name = "last_login_at")
     private Instant lastLoginAt;
 
-    protected UserEntity() {
+    public UserEntity() {
     }
 
     @PrePersist
