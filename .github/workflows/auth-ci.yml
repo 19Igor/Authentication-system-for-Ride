@@ -1,0 +1,144 @@
+name: Auth CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: auth-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/authentication-system-for-ride
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: reflex_ide_db
+          POSTGRES_USER: reflex
+          POSTGRES_PASSWORD: reflex
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U reflex -d reflex_ide_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Test
+        run: ./mvnw -B test
+        env:
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/reflex_ide_db
+          SPRING_DATASOURCE_USERNAME: reflex
+          SPRING_DATASOURCE_PASSWORD: reflex
+          SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8080/realms/reflex-ide
+
+      - name: Build package
+        run: ./mvnw -B package -DskipTests
+
+      - name: Validate compose config
+        run: docker compose --env-file .env.example config >/dev/null
+
+  docker-deploy:
+    needs: build-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+
+      - name: Prepare SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload deploy files
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          tar -czf /tmp/auth-deploy.tar.gz docker-compose.yml docker scripts .env.example
+          scp -i ~/.ssh/deploy_key /tmp/auth-deploy.tar.gz "$DEPLOY_USER@$DEPLOY_HOST:/home/$DEPLOY_USER/auth-ride/auth-deploy.tar.gz"
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" <<'REMOTE'
+          set -euo pipefail
+          cd ~/auth-ride
+          tar -xzf auth-deploy.tar.gz
+          rm -f auth-deploy.tar.gz
+          test -f .env
+          REMOTE
+
+      - name: Deploy auth backend only
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          IMAGE: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
+            "AUTH_BACKEND_IMAGE='$IMAGE' GHCR_USER='$GHCR_USER' GHCR_TOKEN='$GHCR_TOKEN' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd ~/auth-ride
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+          AUTH_BACKEND_IMAGE="$AUTH_BACKEND_IMAGE" docker compose pull backend
+          AUTH_BACKEND_IMAGE="$AUTH_BACKEND_IMAGE" docker compose up -d backend
+          docker logout ghcr.io >/dev/null
+          for attempt in $(seq 1 24); do
+            if curl -fsS http://127.0.0.1:8081/api/public/ping | grep -q public; then
+              exit 0
+            fi
+            sleep 5
+          done
+          docker logs --tail=160 reflex-backend >&2
+          exit 1
+          REMOTE
+
+      - name: Keycloak smoke test
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" <<'REMOTE'
+          set -euo pipefail
+          cd ~/auth-ride
+          ./scripts/keycloak-smoke-test.sh
+          REMOTE
