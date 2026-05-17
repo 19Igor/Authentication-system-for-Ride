@@ -89,7 +89,14 @@ public class DynamicProfileServiceImpl implements DynamicProfileService {
 
     private ProjectPermissionsDto permissions(ProjectRole role, ProjectMode mode) {
         if (mode == ProjectMode.ARCHIVED) {
-            return new ProjectPermissionsDto(true, false, false, false, false, false, false);
+            return new ProjectPermissionsDto(
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false);
         }
 
         ProjectPermissionsDto activePermissions = activePermissions(role);

@@ -31,3 +31,9 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Local notes ###
+.obsidian/
+chapter-implemented-identification-mechanism.md
+chapter-system-requirements.md
+diploma-implementation.md
